@@ -49,9 +49,6 @@ mandatory — without it the job can't get the OIDC token and signing fails.
 
 ## 2. What we implemented in rpc-go-sec
 
-Our release model is different from orch-ci, so we adapted the pattern rather than
-copy it verbatim.
-
 ### 2a. The pieces we added / changed
 
 ```mermaid
@@ -75,7 +72,7 @@ flowchart LR
     GH --> REL[(GitHub Release<br/>binaries + signatures)]
 ```
 
-**1. `sign.sh` (new)** — mirrors orch-ci's `sign-blob` invocation, looping over the
+**1. `sign.sh` (new)** — `sign-blob` invocation, looping over the
 five release artifacts that `build.sh` produces. Per artifact it emits:
 - `<artifact>.sig` — detached signature
 - `<artifact>.pem` — the short-lived Fulcio signing certificate
@@ -92,7 +89,7 @@ five release artifacts that `build.sh` produces. Per artifact it emits:
 **3. `release.yml`**
 - Added `id-token: write` to the job `permissions` (required for keyless).
 - Added an **Install Cosign** step (`sigstore/cosign-installer` v4.0.0, pinned to
-  the same SHA and `cosign-release: v3.0.2` as orch-ci) before Semantic Release, so
+  the same SHA and `cosign-release: v3.0.2`) before Semantic Release, so
   `cosign` is on `PATH` when `prepareCmd` runs `sign.sh`.
 
 **4. `.gitattributes`** — added `sign.sh text eol=lf` (matching `build.sh`) so the
