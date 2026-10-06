@@ -1,7 +1,6 @@
-# Cosign Binary Signing — orch-ci reference & rpc-go-sec implementation
+# Cosign Binary Signing — rpc-go-sec implementation
 
-This document explains **how Cosign signing works in `orch-ci`** (the reference we
-borrowed from) and **what we implemented in `rpc-go-sec`** to sign our release
+This document explains **how Cosign signing works and **what we implemented in `rpc-go-sec`** to sign our release
 binaries.
 
 ---
@@ -19,7 +18,7 @@ There are two signing modes:
 | **Key-based** | A long-lived `cosign.key` / `cosign.pub` pair you store as a secret | Whoever holds the public key |
 | **Keyless** (what we use) | *No stored keys.* A short-lived certificate is minted per-signing from an OIDC identity | **Fulcio** (CA) + **Rekor** (transparency log) |
 
-**Keyless signing** is the modern default and what both orch-ci and our repo use.
+**Keyless signing** in the repo use.
 The flow:
 
 ```mermaid
@@ -48,75 +47,12 @@ mandatory — without it the job can't get the OIDC token and signing fails.
 
 ---
 
-## 2. How orch-ci does it (the reference)
-
-orch-ci wraps Cosign in a **composite action** so every repo in the org signs the
-same way. Two pieces:
-
-### 2a. The composite action — `.github/actions/security/cosign/action.yml`
-
-It accepts `target` (`image` or `binary`), the `artifact` path/ref, an
-`environment`, and a `gh_token`. For a **binary** it runs:
-
-```bash
-cosign sign-blob \
-  --yes \
-  --bundle cosign.bundle.json \
-  --output-signature cosign.sig \
-  --output-certificate cosign.cert \
-  "$ARTIFACT"
-```
-
-…then **verifies** it with `cosign verify-blob` (against an
-`open-edge-platform/*` identity regex), and **uploads** the `cosign.*` files as a
-run artifact.
-
-### 2b. The caller — `post-merge.yml` `sign-binaries` job
-
-```mermaid
-flowchart TD
-    A[run-repo-pipelines<br/>builds binaries, outputs list] --> B{binaries<br/>non-empty?}
-    B -- yes --> C[sign-binaries job<br/>matrix: one per binary]
-    C --> C1[Checkout orch-ci<br/>to get the cosign action]
-    C1 --> C2[Download built binary artifact]
-    C2 --> C3[Resolve real path on disk]
-    C3 --> C4[Run cosign composite action<br/>target: binary]
-    C4 --> C5[Move cosign.* into folder]
-    C5 --> C6[Upload signatures as artifact]
-    C6 --> D[publish-signed-artifacts job]
-    D --> D1[Download binaries + all cosign.* artifacts]
-    D1 --> D2[Merge signatures next to binaries]
-    D2 --> D3[Push signed package to ECR/S3]
-```
-
-Notable design points in orch-ci:
-- **`permissions: id-token: write` + `contents: read`** on the signing job (needed
-  for keyless OIDC).
-- **Matrix fan-out** — one signing job per binary, so signatures are produced in
-  parallel and re-joined later.
-- **Signatures travel as workflow artifacts** between the sign job and the publish
-  job, then get merged back alongside the binaries before the final push.
-
----
-
-## 3. What we implemented in rpc-go-sec
+## 2. What we implemented in rpc-go-sec
 
 Our release model is different from orch-ci, so we adapted the pattern rather than
 copy it verbatim.
 
-### 3a. Why we couldn't copy orch-ci directly
-
-| Aspect | orch-ci | rpc-go-sec |
-|---|---|---|
-| Build driver | `make` pipelines in a big reusable workflow | `build.sh` invoked by **semantic-release** |
-| Release mechanism | Push to ECR/S3 | `@semantic-release/github` uploads assets to a **GitHub Release** |
-| Binary discovery | Dynamic matrix from job outputs | Fixed set of 5 artifacts known to `build.sh` |
-| Signing trigger | Separate `sign-binaries` job | Must run inside semantic-release's `prepareCmd`, since that's the only place the built binaries exist |
-
-Because semantic-release owns the build → release lifecycle, the cleanest insertion
-point is: **build → sign → release**, all inside the existing `release` job.
-
-### 3b. The pieces we added / changed
+### 2a. The pieces we added / changed
 
 ```mermaid
 flowchart LR
@@ -162,7 +98,7 @@ five release artifacts that `build.sh` produces. Per artifact it emits:
 **4. `.gitattributes`** — added `sign.sh text eol=lf` (matching `build.sh`) so the
 shebang isn't broken by CRLF on checkout.
 
-### 3c. Runtime flow on a real release
+### 2b. Runtime flow on a real release
 
 ```mermaid
 sequenceDiagram
@@ -188,7 +124,7 @@ sequenceDiagram
 
 ---
 
-## 4. How a consumer verifies a downloaded binary
+## 3. How a consumer verifies a downloaded binary
 
 ```bash
 # Download e.g. rpc_linux_x64.tar.gz and its .cosign.bundle.json from the Release
@@ -204,26 +140,7 @@ fails.
 
 ---
 
-## 5. Key differences vs orch-ci, summarized
-
-| | orch-ci | rpc-go-sec |
-|---|---|---|
-| Cosign install | inside composite action | explicit step in `release.yml` |
-| Where signing runs | dedicated `sign-binaries` matrix job | `sign.sh` inside semantic-release `prepareCmd` |
-| Artifact set | dynamic (job output matrix) | fixed 5 artifacts in `sign.sh` |
-| Signature transport | workflow artifacts → merge → registry push | attached directly as GitHub Release assets |
-| Cert output filename | `cosign.cert` | `<artifact>.pem` (per-artifact, avoids collisions) |
-| Bundle | `cosign.bundle.json` (single) | `<artifact>.cosign.bundle.json` (per-artifact) |
-| Verify identity | `open-edge-platform/*` | `device-management-toolkit/rpc-go` release workflow |
-
-The core signing command (`cosign sign-blob --yes --bundle … --output-signature …
---output-certificate …`) and the keyless OIDC mechanism are **identical** — we
-kept the security-critical part the same and only changed the orchestration to fit
-semantic-release.
-
----
-
-## 6. Testing on a fork (Option A)
+## 4. Testing on a fork (Option A)
 
 Because the real `release.yml` needs upstream secrets (`ROSIE_TOKEN`, Docker creds)
 and does a `docker build`, we validated **only the signing path** on a fork via a
